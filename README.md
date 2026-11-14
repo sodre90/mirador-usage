@@ -1,0 +1,47 @@
+# Usage
+
+A [Mirador](https://github.com/sodre90/mirador) plugin that tells you where your conversations could spend fewer tokens. It reads the turns Mirador records for each conversation (their tokens, context size and timing) with every agent that reports them. It never speaks up by itself: its advice waits on the context meter, and in a report you or the agent can ask for.
+
+![The context meter's advice, with Compact now](screenshots/context-advice-light.png)
+
+## What it looks for
+
+- **Heavy context.** Every model request re-reads the whole context. The plugin weighs what the turns since the conversation last compacted cost against what they would have cost with the context compacted to about 30K tokens. It speaks up once the context is 100K tokens or more, the turns made about 20 model requests or more, and compacting would have saved a fifth of their cost or more.
+- **Cache written again after breaks.** The prompt cache lasts five minutes by default. A message sent after a longer break can find it gone, and the agent then writes the whole context to the cache again, at 1.25 times the price of an uncached input token where reading the cache costs 0.1. The plugin counts how often that happened on the profile over the last seven days. It tells you once it happened 5 times or more and cost 5% of what the profile's turns cost or more.
+
+Costs are tokens weighed by price, not dollars. A cache read counts as 0.1 of an uncached input token, a cache write as 1.25 and an output token as 5. These are Anthropic's ratios; other providers' are of the same order.
+
+## Where it shows
+
+- **The context meter.** While the conversation's context is 100K tokens or more, the meter's tooltip ends with the finding that saves the most. Where the agent has `/compact`, a click on the meter opens the advice with **Compact now**, which sends `/compact` once the agent's turn ends.
+- **`/usage:usage_advice`.** It runs from the slash menu without the agent hearing of it. The report shows above the composer until you dismiss it. For each rule it gives the finding, why it found nothing, or what the agent doesn't report.
+- **The `usage_advice` tool.** The agent can read the same report when you ask it how to spend fewer tokens. Claude Code with tool search on loads it only when it looks for it.
+
+![The report /usage:usage_advice shows above the composer](screenshots/usage-advice-light.png)
+
+## Agents
+
+| Agent | Heavy context | Cache written again |
+|---|---|---|
+| Claude Code | Yes | Yes |
+| Codex | Yes | Not yet: OpenAI bills no cache writes, so an expired cache shows as uncached input |
+| opencode | Yes | When its provider reports cache writes |
+| pi | Yes | When its provider reports cache writes |
+| antigravity | No: it doesn't report the size of its context | No |
+
+The report says which of these it couldn't measure for the conversation's agent.
+
+Needs Mirador's plugin API 22, which brought each conversation's turns to plugins, and advice on the context meter.
+
+## Develop
+
+```bash
+bun install
+bun run typecheck
+bun run test     # unit tests of the rules and the advice
+scripts/e2e.sh   # e2e in a Mirador test host from MIRADOR_DIR, with Mirador's Playwright
+MIRADOR_SCREENSHOTS=1 scripts/e2e.sh e2e/screenshots.spec.ts                            # retakes the light screenshots
+MIRADOR_SCREENSHOTS=1 SCREENSHOT_SCHEME=dark scripts/e2e.sh e2e/screenshots.spec.ts     # and the dark ones
+```
+
+`MIRADOR_DIR` is Mirador's checkout, by default `../visualized-claude-sessions`.

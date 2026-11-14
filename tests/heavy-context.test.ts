@@ -1,0 +1,60 @@
+import { describe, expect, test } from "bun:test";
+import { heavyContextOf } from "../src/heavy-context.ts";
+import { K, MINUTE, turn } from "./samples.ts";
+
+/** About 31 requests re-reading 150K: 4.5M read from the cache, 150K written, 20K out. */
+const heavyTurn = (endedAt: number, context = 150 * K) =>
+  turn({ endedAt, context, tokens: { inputTokens: 1 * K, outputTokens: 20 * K, cachedReadTokens: 4_500 * K, cachedWriteTokens: 150 * K } });
+
+describe("heavy context", () => {
+  test("weighs what re-reading the context cost against reading one compacted to about 30K", () => {
+    const rule = heavyContextOf([heavyTurn(MINUTE)]);
+    expect(rule).toEqual({
+      missing: null,
+      context: 150 * K,
+      requests: (1 * K + 4_500 * K + 150 * K) / (150 * K),
+      weighted: 1 * K + 4_500 * K * 0.1 + 150 * K * 1.25 + 20 * K * 5,
+      saved: 4_500 * K * (1 - 30 / 150) * 0.1,
+      compactedBefore: false,
+      found: true,
+    });
+  });
+
+  test("takes the context a turn re-read as between what the turn before left and what it did", () => {
+    const rule = heavyContextOf([turn({ endedAt: MINUTE, context: 100 * K, tokens: {} }), heavyTurn(2 * MINUTE, 200 * K)]);
+    expect(rule.missing === null && rule.saved).toBeCloseTo(4_500 * K * (1 - 30 / 150) * 0.1);
+    expect(rule.missing === null && rule.context).toBe(200 * K);
+  });
+
+  test("counts only the turns after the last compaction, leaving out the turn that compacted", () => {
+    const compacting = turn({ endedAt: 2 * MINUTE, context: 20 * K, tokens: { cachedReadTokens: 150 * K, outputTokens: 8 * K } });
+    const after = turn({ endedAt: 3 * MINUTE, context: 40 * K, tokens: { cachedReadTokens: 300 * K } });
+    const rule = heavyContextOf([heavyTurn(MINUTE), compacting, after]);
+    expect(rule).toMatchObject({ context: 40 * K, weighted: 30 * K, saved: 0, compactedBefore: true, found: false });
+  });
+
+  test("reads the context and compactions of turns that reported no tokens, such as an agent's /compact", () => {
+    const compactingWithoutTokens = turn({ endedAt: 2 * MINUTE, context: 20 * K });
+    expect(heavyContextOf([heavyTurn(MINUTE), compactingWithoutTokens])).toMatchObject({ context: 20 * K, weighted: 0, compactedBefore: true, found: false });
+  });
+
+  test("skips turns that reported no tokens, such as one the user stopped", () => {
+    const stopped = turn({ endedAt: 2 * MINUTE });
+    expect(heavyContextOf([heavyTurn(MINUTE), stopped])).toMatchObject({ context: 150 * K, found: true });
+  });
+
+  test("finds nothing under a 100K context, under 20 requests, or saving under a fifth", () => {
+    expect(heavyContextOf([heavyTurn(MINUTE, 90 * K)])).toMatchObject({ found: false });
+    const fewRequests = turn({ endedAt: MINUTE, context: 150 * K, tokens: { cachedReadTokens: 1_500 * K, cachedWriteTokens: 150 * K } });
+    expect(heavyContextOf([fewRequests])).toMatchObject({ requests: 11, found: false });
+    const mostlyOutput = turn({ endedAt: MINUTE, context: 150 * K, tokens: { cachedReadTokens: 4_500 * K, outputTokens: 400 * K } });
+    expect(heavyContextOf([mostlyOutput])).toMatchObject({ requests: 30, found: false });
+  });
+
+  test("says what it couldn't weigh: no turns, no tokens, or no context size", () => {
+    expect(heavyContextOf([])).toEqual({ missing: "turns" });
+    expect(heavyContextOf([turn({ endedAt: MINUTE, context: 150 * K })])).toEqual({ missing: "tokens" });
+    expect(heavyContextOf([turn({ endedAt: MINUTE, context: 150 * K }), turn({ endedAt: 2 * MINUTE, tokens: {} })])).toMatchObject({ missing: null, weighted: 0 });
+    expect(heavyContextOf([turn({ endedAt: MINUTE, tokens: { cachedReadTokens: 4_500 * K } })])).toEqual({ missing: "context" });
+  });
+});

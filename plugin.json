@@ -1,0 +1,8 @@
+{
+  "name": "usage",
+  "title": "Usage",
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "api": 22,
+  "canvas": { "host": "host.ts", "view": "view.js" }
+}
