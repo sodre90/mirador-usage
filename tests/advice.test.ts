@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { adviceOf, hintOf, reportedAdviceOf, reportOf, WEEK } from "../src/advice.ts";
+import { KEEP_WARM_EVERY } from "../src/cache-lifetime.ts";
 import { historyOf, K, MINUTE, request, turn } from "./samples.ts";
 
 /** About 31 requests re-reading 150K: compacted, they would have cost about 49% less. */
@@ -95,6 +96,21 @@ describe("the usage_advice report", () => {
     const steady = Array.from({ length: 120 }, (_, index) => request({ startedAt: index * MINUTE, cachedReadTokens: 100 * K + index * K, oneHour: 1 * K, outputTokens: 10 * K }));
     expect(reportOf(await reportedAdviceOf(historyOf([lightTurn(MINUTE, 90 * K)], [], { profileRequests: steady }), WEEK))).toContain(
       "- Prompt cache lifetime (this profile, last 7 days): over 120 model requests, the five-minute prompt cache would have cost about 1% less than the one-hour prompt cache it uses, and the five-minute prompt cache kept warm about 1% less, under 5%.",
+    );
+  });
+
+  test("tells a profile Mirador keeps warm how to turn that off, where another cache would have cost less", async () => {
+    const twoHourBreaks = Array.from({ length: 60 }, (_, index) => {
+      const [conversationId, start] = [`c${index}`, index * 3 * 60 * MINUTE];
+      return [
+        request({ conversationId, startedAt: start, fiveMinutes: 100 * K }),
+        request({ conversationId, startedAt: start + KEEP_WARM_EVERY, inputTokens: 10, cachedReadTokens: 100 * K, fiveMinutes: 100, outputTokens: 5, keptWarm: true }),
+        request({ conversationId, startedAt: start + 2 * 60 * MINUTE, fiveMinutes: 101 * K }),
+      ];
+    }).flat();
+    const report = reportOf(await reportedAdviceOf(historyOf([lightTurn(MINUTE, 90 * K)], [], { profileRequests: twoHourBreaks }), WEEK));
+    expect(report).toContain(
+      "than on the five-minute prompt cache kept warm it uses. Turn off Keep the prompt cache warm in the profile's settings, and set CLAUDE_CODE_PROMPT_CACHE_TTL=5m in the profile's environment.",
     );
   });
 

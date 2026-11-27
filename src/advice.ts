@@ -1,5 +1,5 @@
 import type { ContextHint, UsageHistory } from "../mirador/api.ts";
-import { cacheLifetimeOf, KEEP_WARM_EVERY, REQUESTS_WORTH_COMPARING, savedBy, SHARE_WORTH_SWITCHING, type CacheLifetime, type CachePolicy } from "./cache-lifetime.ts";
+import { cacheLifetimeOf, KEEP_WARM_EVERY, POLICIES, REQUESTS_WORTH_COMPARING, savedBy, SHARE_WORTH_SWITCHING, type CacheLifetime, type CachePolicy } from "./cache-lifetime.ts";
 import { BREAK, cacheRewritesOf, REWRITES_WORTH_TELLING, SHARE_WORTH_TELLING, type CacheRewrites } from "./cache-rewrite.ts";
 import { COMPACTED_CONTEXT, HEAVY_CONTEXT, heavyContextOf, REQUESTS_WORTH_COMPACTING, SHARE_WORTH_COMPACTING, type HeavyContext } from "./heavy-context.ts";
 import { DAY, MINUTE, oneHourWriteShareOf, type Missing } from "./turns.ts";
@@ -73,16 +73,21 @@ const POLICY_WORDS: Record<CachePolicy, string> = {
 };
 
 const SWITCH_WORDS: Record<CachePolicy, string> = {
-  "one-hour": "Set ENABLE_PROMPT_CACHING_1H=1 in the profile's environment.",
-  "five-minutes": "Set CLAUDE_CODE_PROMPT_CACHE_TTL=5m in the profile's environment.",
-  "kept-warm": "Turn on Keep the prompt cache warm in the profile's settings.",
+  "one-hour": "set ENABLE_PROMPT_CACHING_1H=1 in the profile's environment",
+  "five-minutes": "set CLAUDE_CODE_PROMPT_CACHE_TTL=5m in the profile's environment",
+  "kept-warm": "turn on Keep the prompt cache warm in the profile's settings",
 };
+
+const sentence = (words: string) => `${words[0]!.toUpperCase()}${words.slice(1)}.`;
+
+const switchWords = ({ current, cheapest }: CacheLifetime) =>
+  sentence(current === "kept-warm" ? `turn off Keep the prompt cache warm in the profile's settings, and ${SWITCH_WORDS[cheapest]}` : SWITCH_WORDS[cheapest]);
 
 const KEEP_WARM_WORDS = `a request every ${Math.floor(KEEP_WARM_EVERY / MINUTE)} minutes ${(KEEP_WARM_EVERY % MINUTE) / 1_000} seconds while you're away`;
 
 function cacheLifetimeFinding(rule: CacheLifetime): Finding {
   const keptWarm = rule.cheapest === "kept-warm" ? `, with ${KEEP_WARM_WORDS} (about ${rule.keepAlives.toLocaleString("en-US")} of them),` : "";
-  const report = `In the last 7 days, this profile's ${counted(rule.requests, "model request")} would have cost about ${percent(savedBy(rule.cheapest, rule))} less on ${POLICY_WORDS[rule.cheapest]}${keptWarm} than on ${POLICY_WORDS[rule.current]} it uses. ${SWITCH_WORDS[rule.cheapest]}`;
+  const report = `In the last 7 days, this profile's ${counted(rule.requests, "model request")} would have cost about ${percent(savedBy(rule.cheapest, rule))} less on ${POLICY_WORDS[rule.cheapest]}${keptWarm} than on ${POLICY_WORDS[rule.current]} it uses. ${switchWords(rule)}`;
   return { share: savedBy(rule.cheapest, rule), hint: report, report };
 }
 
@@ -125,8 +130,8 @@ function cacheLifetimeQuiet(rule: CacheLifetime) {
     const saved = savedBy(policy, rule);
     return `about ${percent(Math.abs(saved))} ${saved >= 0 ? "less" : "more"}`;
   };
-  const other = rule.current === "one-hour" ? "five-minutes" : "one-hour";
-  return `${lead} over ${counted(rule.requests, "model request")}, ${POLICY_WORDS[other]} would have cost ${against(other)} than ${POLICY_WORDS[rule.current]} it uses, and ${POLICY_WORDS["kept-warm"]} ${against("kept-warm")}, under ${percent(SHARE_WORTH_SWITCHING)}.`;
+  const [other, last] = POLICIES.filter((policy) => policy !== rule.current) as [CachePolicy, CachePolicy];
+  return `${lead} over ${counted(rule.requests, "model request")}, ${POLICY_WORDS[other]} would have cost ${against(other)} than ${POLICY_WORDS[rule.current]} it uses, and ${POLICY_WORDS[last]} ${against(last)}, under ${percent(SHARE_WORTH_SWITCHING)}.`;
 }
 
 function cacheRewritesQuiet(rule: CacheRewrites) {

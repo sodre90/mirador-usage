@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cacheLifetimeOf, type CacheLifetime } from "../src/cache-lifetime.ts";
+import { cacheLifetimeOf, KEEP_WARM_EVERY, type CacheLifetime } from "../src/cache-lifetime.ts";
 import { K, MINUTE, request } from "./samples.ts";
 
 /** A conversation on Opus 5.5 that wrote a 100K context to the one-hour cache, then came back after `breakMinutes` to read it and write 1K more. */
@@ -47,6 +47,19 @@ describe("comparing the prompt cache's lifetimes", () => {
       request({ startedAt: 2 * MINUTE, model: "claude-fable-5-2", cachedReadTokens: 5 * K, oneHour: 96 * K }),
     ];
     expect(compared(switching).costs["five-minutes"]).toBeCloseTo(100 * K * 0.05 + 1 * K * 1.25 + (5 * K * 0.025 + 96 * K * 1.25));
+  });
+
+  test("takes a profile Mirador kept warm as on the kept-warm cache, replaying its own requests and pricing keep-alives as measured", () => {
+    const keepAlive = (startedAt: number) => request({ startedAt, inputTokens: 10, cachedReadTokens: 100 * K, fiveMinutes: 100, outputTokens: 5, keptWarm: true });
+    const keptWarm = [
+      request({ startedAt: 0, fiveMinutes: 100 * K }),
+      ...Array.from({ length: 6 }, (_, index) => keepAlive((index + 1) * KEEP_WARM_EVERY)),
+      request({ startedAt: 30 * MINUTE, cachedReadTokens: 100 * K, fiveMinutes: 1 * K }),
+    ];
+    const rule = compared(keptWarm);
+    expect(rule).toMatchObject({ requests: 2, current: "kept-warm", keepAlives: 6 });
+    const measuredOverhead = 10 + 100 * 1.25 + 5 * 5;
+    expect(rule.costs["kept-warm"]).toBeCloseTo(100 * K * 1.25 + 6 * (100 * K * 0.05 + measuredOverhead) + (100 * K * 0.05 + 1 * K * 1.25));
   });
 
   test("has nothing to compare for an agent whose requests Mirador can't read, or that wrote no cache", () => {

@@ -41,8 +41,9 @@ export function request({
   fiveMinutes = 0,
   oneHour = 0,
   outputTokens = 0,
+  keptWarm = false,
 }: Partial<Omit<ModelRequestSample, "cachedWriteTokens">> & { startedAt: number; fiveMinutes?: number; oneHour?: number }): ModelRequestSample {
-  return { conversationId, startedAt, model, inputTokens, cachedReadTokens, cachedWriteTokens: { fiveMinutes, oneHour }, outputTokens };
+  return { conversationId, startedAt, model, inputTokens, cachedReadTokens, cachedWriteTokens: { fiveMinutes, oneHour }, outputTokens, keptWarm };
 }
 
 export const historyOf = (

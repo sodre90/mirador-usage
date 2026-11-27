@@ -3,37 +3,41 @@ import { K, MINUTE, ONE_HOUR_WRITE, oneHourWriteShareOf, PRICE_RATIO, priceRatio
 
 /** The two lifetimes Claude Code can ask of the prompt cache, and the five-minute one kept warm while the user is away. */
 export type CachePolicy = "one-hour" | "five-minutes" | "kept-warm";
-const POLICIES: CachePolicy[] = ["one-hour", "five-minutes", "kept-warm"];
+export const POLICIES: CachePolicy[] = ["one-hour", "five-minutes", "kept-warm"];
 
 const LIFETIME = { "one-hour": 60 * MINUTE, "five-minutes": 5 * MINUTE };
 const WRITE_RATIO: Record<CachePolicy, number> = { "one-hour": ONE_HOUR_WRITE, "five-minutes": PRICE_RATIO.cachedWrite, "kept-warm": PRICE_RATIO.cachedWrite };
 /** A keep-alive request goes out this long after the last request, and again as long after it, inside the five minutes. */
 export const KEEP_WARM_EVERY = 4 * MINUTE + 40_000;
-/** About what a keep-alive request costs beside re-reading the cache: its short message, written, and the answer. */
+/** About what a keep-alive request costs beside re-reading the cache: its short message, written, and the answer; measured where Mirador sent some. */
 export const KEEP_WARM_OVERHEAD = 2 * K;
 export const REQUESTS_WORTH_COMPARING = 100;
 export const SHARE_WORTH_SWITCHING = 0.05;
 
 /**
  * A profile's model requests replayed with each cache policy: what they would have cost, price-weighted, against the
- * policy its cache writes show it on, and the keep-alive requests keeping the cache warm would have sent.
+ * policy it is on, and the keep-alive requests keeping the cache warm would have sent. The keep-alives Mirador sent
+ * show it on the kept-warm cache; otherwise its cache writes tell.
  */
 export interface CacheLifetime {
   missing: null;
   requests: number;
-  current: Exclude<CachePolicy, "kept-warm">;
+  current: CachePolicy;
   costs: Record<CachePolicy, number>;
   keepAlives: number;
   cheapest: CachePolicy;
   found: boolean;
 }
 
-export function cacheLifetimeOf(requests: ModelRequestSample[]): CacheLifetime | { missing: Missing } {
+export function cacheLifetimeOf(sent: ModelRequestSample[]): CacheLifetime | { missing: Missing } {
+  const sentToKeepWarm = sent.filter(({ keptWarm }) => keptWarm);
+  const requests = sent.filter(({ keptWarm }) => !keptWarm);
   if (requests.length === 0) return { missing: "requests" };
   if (!requests.some((request) => writtenOf(request) > 0)) return { missing: "cache-writes" };
-  const replays = [...Map.groupBy(requests, ({ conversationId }) => conversationId).values()].map(replayed);
+  const overhead = sentToKeepWarm.length > 0 ? sentToKeepWarm.reduce((total, keepAlive) => total + overheadOf(keepAlive), 0) / sentToKeepWarm.length : KEEP_WARM_OVERHEAD;
+  const replays = [...Map.groupBy(requests, ({ conversationId }) => conversationId).values()].map((conversation) => replayed(conversation, overhead));
   const costs = costsBy((policy) => replays.reduce((total, { costs }) => total + costs[policy], 0));
-  const current = oneHourWriteShareOf(requests) >= 0.5 ? "one-hour" : "five-minutes";
+  const current: CachePolicy = sentToKeepWarm.length > 0 ? "kept-warm" : oneHourWriteShareOf(requests) >= 0.5 ? "one-hour" : "five-minutes";
   const cheapest = POLICIES.reduce<CachePolicy>((best, policy) => (costs[policy] < costs[best] ? policy : best), current);
   return {
     missing: null,
@@ -74,15 +78,19 @@ function warmPrefixOf(request: ModelRequestSample, before: ModelRequestSample) {
 /** What a cold cache serves a request: what it read where it found the cache cold, as a prompt others share; nothing where it found it warm. */
 const coldPrefixOf = (request: ModelRequestSample, warmPrefix: number) => (request.cachedReadTokens < warmPrefix / 2 ? request.cachedReadTokens : 0);
 
+/** What a keep-alive Mirador sent cost beside re-reading the cache: its message, written to the cache, and its answer. */
+const overheadOf = (keepAlive: ModelRequestSample) =>
+  keepAlive.inputTokens * PRICE_RATIO.input + writtenOf(keepAlive) * PRICE_RATIO.cachedWrite + keepAlive.outputTokens * PRICE_RATIO.output;
+
 /** Keeping the cache warm is worth it for as many keep-alive requests as cost less than writing what it holds again. */
-function keepingWarm(before: ModelRequestSample) {
+function keepingWarm(before: ModelRequestSample, overhead: number) {
   const { cachedRead } = priceRatioOf(before.model);
-  const cost = cacheableOf(before) * cachedRead + KEEP_WARM_OVERHEAD;
+  const cost = cacheableOf(before) * cachedRead + overhead;
   return { cost, most: Math.floor((cacheableOf(before) * (PRICE_RATIO.cachedWrite - cachedRead)) / cost) };
 }
 
 /** One conversation's requests, oldest first, each costed after the break since the one before; the first as it was. */
-function replayed(requests: ModelRequestSample[]) {
+function replayed(requests: ModelRequestSample[], keepAliveOverhead: number) {
   const costs = costsBy(() => 0);
   let keepAlives = 0;
   requests.forEach((request, index) => {
@@ -101,7 +109,7 @@ function replayed(requests: ModelRequestSample[]) {
       costs["kept-warm"] += costWith(request, warm, WRITE_RATIO["kept-warm"]);
       return;
     }
-    const { cost, most } = keepingWarm(before);
+    const { cost, most } = keepingWarm(before, keepAliveOverhead);
     const needed = Math.floor(gap / KEEP_WARM_EVERY);
     const sent = Math.min(needed, most);
     keepAlives += sent;
