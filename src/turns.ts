@@ -1,4 +1,4 @@
-import type { TurnSample, TurnUsage } from "../mirador/api.ts";
+import type { ModelRequestSample, TurnSample, TurnUsage } from "../mirador/api.ts";
 
 /** What each kind of token costs against an uncached input token. */
 export interface PriceRatio {
@@ -13,6 +13,8 @@ export interface PriceRatio {
  * weighs tokens with them rather than in dollars.
  */
 export const PRICE_RATIO: PriceRatio = { input: 1, cachedRead: 0.1, cachedWrite: 1.25, output: 5 };
+/** What a write to the one-hour cache costs, against an uncached input token. */
+export const ONE_HOUR_WRITE = 2;
 
 /** Models whose cache reads cost less than a tenth of an uncached input token, as Anthropic prices them. */
 const CHEAPER_CACHE_READS: { named: RegExp; cachedRead: number }[] = [
@@ -20,17 +22,31 @@ const CHEAPER_CACHE_READS: { named: RegExp; cachedRead: number }[] = [
   { named: /(?:opus|sonnet)-5-5\b/, cachedRead: 0.05 },
 ];
 
-/** The ratios a turn's model is priced at; a model the plugin doesn't know, or none reported, at Anthropic's usual ones. */
-export const priceRatioOf = (model: string | null): PriceRatio => ({
+/**
+ * The ratios a turn's model is priced at, its cache writes priced by the share of them that last an hour; a model the
+ * plugin doesn't know, or none reported, at Anthropic's usual ones.
+ */
+export const priceRatioOf = (model: string | null, oneHourWriteShare = 0): PriceRatio => ({
   ...PRICE_RATIO,
   cachedRead: CHEAPER_CACHE_READS.find(({ named }) => model !== null && named.test(model))?.cachedRead ?? PRICE_RATIO.cachedRead,
+  cachedWrite: PRICE_RATIO.cachedWrite + (ONE_HOUR_WRITE - PRICE_RATIO.cachedWrite) * oneHourWriteShare,
 });
 
 /** A turn's tokens weighed by what each kind costs on its model, in uncached input tokens. */
-export const weightedTokens = ({ inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens }: TurnUsage, model: string | null) => {
-  const ratio = priceRatioOf(model);
+export const weightedTokens = ({ inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens }: TurnUsage, model: string | null, oneHourWriteShare = 0) => {
+  const ratio = priceRatioOf(model, oneHourWriteShare);
   return inputTokens * ratio.input + cachedReadTokens * ratio.cachedRead + cachedWriteTokens * ratio.cachedWrite + outputTokens * ratio.output;
 };
+
+/**
+ * The share of the cache writes of a conversation's model requests that last an hour: Claude Code on a Claude
+ * subscription writes only those, and its profile's environment can ask for either; none for requests that wrote none.
+ */
+export function oneHourWriteShareOf(requests: ModelRequestSample[]): number {
+  const oneHour = requests.reduce((total, { cachedWriteTokens }) => total + cachedWriteTokens.oneHour, 0);
+  const all = requests.reduce((total, { cachedWriteTokens }) => total + cachedWriteTokens.oneHour + cachedWriteTokens.fiveMinutes, 0);
+  return all > 0 ? oneHour / all : 0;
+}
 
 /** What a turn's model requests sent, from the cache or not. */
 export const promptTokens = ({ inputTokens, cachedReadTokens, cachedWriteTokens }: TurnUsage) => inputTokens + cachedReadTokens + cachedWriteTokens;
@@ -44,8 +60,11 @@ export const isMeasured = (turn: TurnSample): turn is MeasuredTurn => turn.token
 /** The context fell below half of the turn before's: the agent compacted it, or the user cleared it. */
 export const compacted = (before: TurnWithContext, turn: TurnWithContext) => turn.context.used < before.context.used / 2;
 
-/** What a rule couldn't weigh: there were no turns, or their agent reported no tokens, no context size or no cache writes. */
-export type Missing = "turns" | "tokens" | "context" | "cache-writes";
+/**
+ * What a rule couldn't weigh: there were no turns, or their agent reported no tokens, no context size or no cache
+ * writes, or its model requests can't be read.
+ */
+export type Missing = "turns" | "tokens" | "context" | "cache-writes" | "requests";
 
 /** Why turns can't be weighed for context: none ended, none reported tokens, or none the context; null when some can. */
 export function missingContextOf(turns: TurnSample[]): Missing | null {

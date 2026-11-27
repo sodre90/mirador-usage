@@ -23,13 +23,13 @@ export interface HeavyContext {
   found: boolean;
 }
 
-export function heavyContextOf(turns: TurnSample[]): HeavyContext | { missing: Missing } {
+export function heavyContextOf(turns: TurnSample[], oneHourWriteShare = 0): HeavyContext | { missing: Missing } {
   const missing = missingContextOf(turns);
   if (missing) return { missing };
   const withContext = turns.filter(hasContext);
   const lastCompaction = withContext.findLastIndex((turn, index) => index > 0 && compacted(withContext[index - 1]!, turn));
   const sinceCompaction = withContext.slice(lastCompaction + 1).map((turn, index) => ({ turn, before: withContext[lastCompaction + index] }));
-  const weighed = sinceCompaction.flatMap(({ turn, before }) => (isMeasured(turn) ? [weighedTurn(turn, before)] : []));
+  const weighed = sinceCompaction.flatMap(({ turn, before }) => (isMeasured(turn) ? [weighedTurn(turn, before, oneHourWriteShare)] : []));
   const sum = (of: (turn: (typeof weighed)[number]) => number) => weighed.reduce((total, turn) => total + of(turn), 0);
   const context = withContext.at(-1)!.context.used;
   const requests = sum(({ requests }) => requests);
@@ -47,9 +47,9 @@ export function heavyContextOf(turns: TurnSample[]): HeavyContext | { missing: M
 }
 
 /** The context a turn's requests re-read: between what the turn before left and what this one did. */
-function weighedTurn(turn: MeasuredTurn, before: TurnWithContext | undefined) {
+function weighedTurn(turn: MeasuredTurn, before: TurnWithContext | undefined, oneHourWriteShare: number) {
   const reread = before ? (before.context.used + turn.context.used) / 2 : turn.context.used;
-  const weighted = weightedTokens(turn.tokens, turn.model);
+  const weighted = weightedTokens(turn.tokens, turn.model, oneHourWriteShare);
   if (reread === 0) return { requests: 0, weighted, saved: 0 };
   const shareCompactingSaves = Math.max(0, 1 - COMPACTED_CONTEXT / reread);
   return {

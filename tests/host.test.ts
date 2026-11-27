@@ -7,7 +7,7 @@ const heavyTurn = turn({ endedAt: Date.now() - MINUTE, context: 150 * K, tokens:
 const usageHistory = historyOf([heavyTurn]);
 
 test("the meter's hint and the usage_advice tool read the conversation's turns as Mirador gives them", async () => {
-  expect(usage.contextHint?.({ usageHistory } as StatuslineContext)).toMatchObject({ action: "compact", text: expect.stringContaining("re-reads about 150K tokens") });
+  expect(await usage.contextHint?.({ usageHistory } as StatuslineContext)).toMatchObject({ action: "compact", text: expect.stringContaining("re-reads about 150K tokens") });
   const tool = usage.tools.usage_advice!;
   expect(tool).toMatchObject({ onDemand: true, command: { description: "Where this conversation and its profile could spend fewer tokens" } });
   expect(await tool.run({}, { usageHistory } as CanvasToolContext)).toContain("Worth changing:\n- Each model request re-reads about 150K tokens of context.");

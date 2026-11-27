@@ -19,16 +19,16 @@ export interface CacheRewrites {
   found: boolean;
 }
 
-export function cacheRewritesOf(turns: TurnSample[]): CacheRewrites | { missing: Missing } {
+export function cacheRewritesOf(turns: TurnSample[], oneHourWriteShare = 0): CacheRewrites | { missing: Missing } {
   const missing = missingContextOf(turns) ?? (turns.some(({ tokens }) => (tokens?.cachedWriteTokens ?? 0) > 0) ? null : "cache-writes");
   if (missing) return { missing };
   const rewritten = [...Map.groupBy(turns, ({ conversationId }) => conversationId).values()].flatMap((conversation) =>
     conversation.slice(1).flatMap((turn, index) => {
       const tokens = rewrittenAfterBreak(conversation[index]!, turn);
-      return tokens === null ? [] : [{ tokens, ratio: priceRatioOf(turn.model) }];
+      return tokens === null ? [] : [{ tokens, ratio: priceRatioOf(turn.model, oneHourWriteShare) }];
     }),
   );
-  const weighted = turns.reduce((total, { tokens, model }) => total + (tokens ? weightedTokens(tokens, model) : 0), 0);
+  const weighted = turns.reduce((total, { tokens, model }) => total + (tokens ? weightedTokens(tokens, model, oneHourWriteShare) : 0), 0);
   const wasted = rewritten.reduce((total, { tokens, ratio }) => total + tokens * (ratio.cachedWrite - ratio.cachedRead), 0);
   return {
     missing: null,

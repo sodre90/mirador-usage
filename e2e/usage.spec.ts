@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { helpers, startHostWithThisPlugin, type TestHost } from "./mirador.ts";
+import { helpers, miradorDir, startHostWithThisPlugin, type TestHost } from "./mirador.ts";
+
+type FakeClaudeApiModule = typeof import("../../visualized-claude-sessions/e2e/fake-claude-api.ts");
 
 let host: TestHost;
 let promptsFile: string;
@@ -44,6 +47,7 @@ test("a conversation that re-reads a large context gets advice on its context me
     await expect(reply).toContainText("Worth changing:\n- Each model request re-reads about 150K tokens of context.");
     await expect(reply).toContainText("over about 31 model requests.");
     await expect(reply).toContainText("Fine as it is:\n- Cache written again after breaks (this profile, last 7 days): 0 times, under 5.");
+    await expect(reply).toContainText("Not measured:\n- Prompt cache lifetime: not compared for this profile, as Mirador reads model requests only from Claude Code's transcripts.");
     await reply.getByRole("button", { name: "Dismiss" }).click();
     expect(readFileSync(promptsFile, "utf8"), "the agent heard nothing of the command").not.toContain("usage_advice");
     const asAgent = await helpers().callCanvasTool(host, conversationId, "use_tool", { tool: "usage_advice", input: {} });
@@ -63,4 +67,27 @@ test("a conversation that re-reads a large context gets advice on its context me
     await expect(reply).toContainText("Nothing worth changing.");
     await expect(reply).toContainText("- Heavy context (this conversation): the context is 20K tokens, under 100K.");
   });
+});
+
+test("a Claude Code profile's model requests, read from Claude Code's transcripts, go into the report's comparison of cache lifetimes", async ({ page }) => {
+  const { FakeClaudeApi, subscriptionEnvironment } = (await import(join(miradorDir, "e2e", "fake-claude-api.ts"))) as FakeClaudeApiModule;
+  const api = new FakeClaudeApi();
+  api.limited = false;
+  api.cacheWritten = "ephemeral_1h_input_tokens";
+  await api.start();
+  try {
+    await helpers().signInWithWorkspace(page, host);
+    const editor = await helpers().createProfile(page, "Subscription", subscriptionEnvironment(api));
+    await editor.getByRole("button", { name: "Close" }).click();
+    await page.getByLabel("Agent", { exact: true }).selectOption({ label: "Subscription · Claude Code" });
+    await helpers().startConversation(page);
+    await helpers().sendMessage(page, "hello");
+    await helpers().waitForTurnToEnd(page);
+
+    const reply = await runAdviceCommand(page);
+    await expect(reply).toContainText(/- Prompt cache lifetime \(this profile, last 7 days\): \d+ model requests?, under 100\./);
+    await expect(reply).not.toContainText("Prompt cache lifetime: not compared");
+  } finally {
+    api.stop();
+  }
 });

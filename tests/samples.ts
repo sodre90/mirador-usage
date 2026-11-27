@@ -1,4 +1,4 @@
-import type { TurnSample, TurnUsage, UsageHistory } from "../mirador/api.ts";
+import type { ModelRequestSample, TurnSample, TurnUsage, UsageHistory } from "../mirador/api.ts";
 
 export const K = 1_000;
 export const MINUTE = 60_000;
@@ -31,7 +31,27 @@ export function turn({
   };
 }
 
-export const historyOf = (conversation: TurnSample[], profile: TurnSample[] = conversation): UsageHistory => ({
+/** A model request of conversation c1 on Opus 5.5 that sent nothing unless given. */
+export function request({
+  conversationId = "c1",
+  startedAt,
+  model = "claude-opus-5-5",
+  inputTokens = 0,
+  cachedReadTokens = 0,
+  fiveMinutes = 0,
+  oneHour = 0,
+  outputTokens = 0,
+}: Partial<Omit<ModelRequestSample, "cachedWriteTokens">> & { startedAt: number; fiveMinutes?: number; oneHour?: number }): ModelRequestSample {
+  return { conversationId, startedAt, model, inputTokens, cachedReadTokens, cachedWriteTokens: { fiveMinutes, oneHour }, outputTokens };
+}
+
+export const historyOf = (
+  conversation: TurnSample[],
+  profile: TurnSample[] = conversation,
+  { requests = [], profileRequests = requests }: { requests?: ModelRequestSample[]; profileRequests?: ModelRequestSample[] } = {},
+): UsageHistory => ({
   turns: (since = 0) => conversation.filter(({ endedAt }) => endedAt >= since),
   profileTurns: (since) => profile.filter(({ endedAt }) => endedAt >= since),
+  requests: async (since = 0) => requests.filter(({ startedAt }) => startedAt >= since),
+  profileRequests: async (since) => profileRequests.filter(({ startedAt }) => startedAt >= since),
 });
