@@ -46,7 +46,8 @@ test("a conversation that re-reads a large context gets advice on its context me
     await expect(reply).toContainText("Fine as it is:\n- Cache written again after breaks (this profile, last 7 days): 0 times, under 5.");
     await reply.getByRole("button", { name: "Dismiss" }).click();
     expect(readFileSync(promptsFile, "utf8"), "the agent heard nothing of the command").not.toContain("usage_advice");
-    expect(await helpers().callCanvasTool(host, conversationId, "usage_advice", {})).toContain("Worth changing:\n- Each model request re-reads about 150K tokens of context.");
+    const asAgent = await helpers().callCanvasTool(host, conversationId, "use_tool", { tool: "usage_advice", input: {} });
+    expect(asAgent, "an on-demand tool runs through use_tool").toContain("Worth changing:\n- Each model request re-reads about 150K tokens of context.");
   });
 
   await test.step("Compact now on the meter compacts the conversation, and the advice goes", async () => {
