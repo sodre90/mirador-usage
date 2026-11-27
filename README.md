@@ -7,9 +7,9 @@ A [Mirador](https://github.com/sodre90/mirador) plugin that tells you where your
 ## What it looks for
 
 - **Heavy context.** Every model request re-reads the whole context. The plugin weighs what the turns since the conversation last compacted cost against what they would have cost with the context compacted to about 30K tokens. It speaks up once the context is 100K tokens or more, the turns made about 20 model requests or more, and compacting would have saved a fifth of their cost or more.
-- **Cache written again after breaks.** The prompt cache lasts five minutes by default. A message sent after a longer break can find it gone, and the agent then writes the whole context to the cache again, at 1.25 times the price of an uncached input token where reading the cache costs 0.1. The plugin counts how often that happened on the profile over the last seven days. It tells you once it happened 5 times or more and cost 5% of what the profile's turns cost or more.
+- **Cache written again after breaks.** The prompt cache lasts five minutes, or an hour for Claude Code on a Claude subscription and for profiles that ask for it. A message sent after a longer break can find it gone, and the agent then writes the whole context to the cache again, at 1.25 times the price of an uncached input token where reading the cache costs a tenth or less. The plugin counts how often that happened on the profile over the last seven days. It tells you once it happened 5 times or more and cost 5% of what the profile's turns cost or more.
 
-Costs are tokens weighed by price, not dollars. A cache read counts as 0.1 of an uncached input token, a cache write as 1.25 and an output token as 5. These are Anthropic's ratios; other providers' are of the same order.
+Costs are tokens weighed by price, not dollars. A cache read counts as 0.1 of an uncached input token, 0.05 on Opus 5.5 and Sonnet 5.5 and 0.025 on Fable 5.1 and 5.2; a cache write counts as 1.25 and an output token as 5. These are Anthropic's ratios; other providers' are of the same order.
 
 ## Where it shows
 

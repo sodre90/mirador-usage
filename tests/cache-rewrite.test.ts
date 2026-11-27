@@ -26,6 +26,16 @@ describe("cache written again after breaks", () => {
     expect(rule.missing === null && rule.wasted).toBeCloseTo(5 * 150 * K * 1.15);
   });
 
+  test("weighs what a rewrite wasted at the price of the turn that wrote it", () => {
+    const onFable = (index: number) => {
+      const start = index * 100 * MINUTE;
+      const back = afterBreak(`c${index}`, start, 6);
+      return [working(`c${index}`, start), { ...back, model: "claude-fable-5-2" }];
+    };
+    const rule = cacheRewritesOf([0, 1, 2, 3, 4].flatMap(onFable));
+    expect(rule.missing === null && rule.wasted).toBeCloseTo(5 * 150 * K * (1.25 - 0.025));
+  });
+
   test("leaves out breaks under 5 minutes, contexts under 100K, writes of less than half the context, and compactions", () => {
     expect(cacheRewritesOf([working("c1", 0), afterBreak("c1", 0, 4)])).toMatchObject({ rewrites: 0 });
     expect(cacheRewritesOf([working("c1", 0, 90 * K), afterBreak("c1", 0, 9)])).toMatchObject({ rewrites: 0 });

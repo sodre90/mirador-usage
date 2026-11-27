@@ -51,7 +51,7 @@ describe("the usage_advice report", () => {
   test("gives the findings, the larger saving first, with what they are weighed in", () => {
     expect(reportOf(advised([heavyTurn()], [heavyTurn(), ...breaks(5)]))).toBe(
       [
-        "Usage advice, from the turns Mirador recorded. Costs are tokens weighed by price: a cache read counts as 0.1 of an uncached input token, a cache write as 1.25 and an output token as 5.",
+        "Usage advice, from the turns Mirador recorded. Costs are tokens weighed by price: a cache read counts as 0.1 of an uncached input token (0.05 on Opus 5.5 and Sonnet 5.5, 0.025 on Fable 5.1 and 5.2), a cache write as 1.25 and an output token as 5.",
         "",
         "Worth changing:",
         "- Each model request re-reads about 150K tokens of context. Compacted to about 30K, its turns would have cost about 49% less, over about 31 model requests. Compacting the conversation now saves most of that on the turns ahead.",

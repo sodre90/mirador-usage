@@ -1,14 +1,36 @@
 import type { TurnSample, TurnUsage } from "../mirador/api.ts";
 
-/**
- * What each kind of token costs against an uncached input token. Anthropic's ratios, with a cache write at its
- * five-minute price; other providers' are of the same order, so the plugin weighs tokens with them rather than in dollars.
- */
-export const PRICE_RATIO = { input: 1, cachedRead: 0.1, cachedWrite: 1.25, output: 5 };
+/** What each kind of token costs against an uncached input token. */
+export interface PriceRatio {
+  input: number;
+  cachedRead: number;
+  cachedWrite: number;
+  output: number;
+}
 
-/** A turn's tokens weighed by what each kind costs, in uncached input tokens. */
-export const weightedTokens = ({ inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens }: TurnUsage) =>
-  inputTokens * PRICE_RATIO.input + cachedReadTokens * PRICE_RATIO.cachedRead + cachedWriteTokens * PRICE_RATIO.cachedWrite + outputTokens * PRICE_RATIO.output;
+/**
+ * Anthropic's ratios, with a cache write at its five-minute price; other providers' are of the same order, so the plugin
+ * weighs tokens with them rather than in dollars.
+ */
+export const PRICE_RATIO: PriceRatio = { input: 1, cachedRead: 0.1, cachedWrite: 1.25, output: 5 };
+
+/** Models whose cache reads cost less than a tenth of an uncached input token, as Anthropic prices them. */
+const CHEAPER_CACHE_READS: { named: RegExp; cachedRead: number }[] = [
+  { named: /(?:fable|mythos)-5-[12]\b/, cachedRead: 0.025 },
+  { named: /(?:opus|sonnet)-5-5\b/, cachedRead: 0.05 },
+];
+
+/** The ratios a turn's model is priced at; a model the plugin doesn't know, or none reported, at Anthropic's usual ones. */
+export const priceRatioOf = (model: string | null): PriceRatio => ({
+  ...PRICE_RATIO,
+  cachedRead: CHEAPER_CACHE_READS.find(({ named }) => model !== null && named.test(model))?.cachedRead ?? PRICE_RATIO.cachedRead,
+});
+
+/** A turn's tokens weighed by what each kind costs on its model, in uncached input tokens. */
+export const weightedTokens = ({ inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens }: TurnUsage, model: string | null) => {
+  const ratio = priceRatioOf(model);
+  return inputTokens * ratio.input + cachedReadTokens * ratio.cachedRead + cachedWriteTokens * ratio.cachedWrite + outputTokens * ratio.output;
+};
 
 /** What a turn's model requests sent, from the cache or not. */
 export const promptTokens = ({ inputTokens, cachedReadTokens, cachedWriteTokens }: TurnUsage) => inputTokens + cachedReadTokens + cachedWriteTokens;

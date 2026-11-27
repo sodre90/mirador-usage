@@ -20,6 +20,14 @@ describe("heavy context", () => {
     });
   });
 
+  test("weighs the reads at the turn's model's price", () => {
+    const onOpus = turn({ endedAt: MINUTE, context: 150 * K, model: "claude-opus-5-5", tokens: { inputTokens: 1 * K, outputTokens: 20 * K, cachedReadTokens: 4_500 * K, cachedWriteTokens: 150 * K } });
+    expect(heavyContextOf([onOpus])).toMatchObject({
+      weighted: 1 * K + 4_500 * K * 0.05 + 150 * K * 1.25 + 20 * K * 5,
+      saved: 4_500 * K * (1 - 30 / 150) * 0.05,
+    });
+  });
+
   test("takes the context a turn re-read as between what the turn before left and what it did", () => {
     const rule = heavyContextOf([turn({ endedAt: MINUTE, context: 100 * K, tokens: {} }), heavyTurn(2 * MINUTE, 200 * K)]);
     expect(rule.missing === null && rule.saved).toBeCloseTo(4_500 * K * (1 - 30 / 150) * 0.1);

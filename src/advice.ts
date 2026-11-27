@@ -99,7 +99,7 @@ export function reportOf(advice: Advice): string {
     cacheRewrites.missing === null ? null : `- Cache written again after breaks: not measured for this profile, as ${MISSING_WORDS[cacheRewrites.missing]}.`,
   ].flatMap((line) => line ?? []);
   return [
-    "Usage advice, from the turns Mirador recorded. Costs are tokens weighed by price: a cache read counts as 0.1 of an uncached input token, a cache write as 1.25 and an output token as 5.",
+    "Usage advice, from the turns Mirador recorded. Costs are tokens weighed by price: a cache read counts as 0.1 of an uncached input token (0.05 on Opus 5.5 and Sonnet 5.5, 0.025 on Fable 5.1 and 5.2), a cache write as 1.25 and an output token as 5.",
     findings.length > 0 ? ["Worth changing:", ...findings].join("\n") : "Nothing worth changing.",
     quiet.length > 0 ? ["Fine as it is:", ...quiet].join("\n") : null,
     unmeasured.length > 0 ? ["Not measured:", ...unmeasured].join("\n") : null,

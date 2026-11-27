@@ -1,5 +1,5 @@
 import type { TurnSample } from "../mirador/api.ts";
-import { compacted, hasContext, isMeasured, K, missingContextOf, PRICE_RATIO, promptTokens, weightedTokens, type MeasuredTurn, type Missing, type TurnWithContext } from "./turns.ts";
+import { compacted, hasContext, isMeasured, K, missingContextOf, priceRatioOf, promptTokens, weightedTokens, type MeasuredTurn, type Missing, type TurnWithContext } from "./turns.ts";
 
 /** About what a compacted conversation's context comes to: the summary, the system prompt and the tools. */
 export const COMPACTED_CONTEXT = 30 * K;
@@ -49,12 +49,12 @@ export function heavyContextOf(turns: TurnSample[]): HeavyContext | { missing: M
 /** The context a turn's requests re-read: between what the turn before left and what this one did. */
 function weighedTurn(turn: MeasuredTurn, before: TurnWithContext | undefined) {
   const reread = before ? (before.context.used + turn.context.used) / 2 : turn.context.used;
-  const weighted = weightedTokens(turn.tokens);
+  const weighted = weightedTokens(turn.tokens, turn.model);
   if (reread === 0) return { requests: 0, weighted, saved: 0 };
   const shareCompactingSaves = Math.max(0, 1 - COMPACTED_CONTEXT / reread);
   return {
     requests: promptTokens(turn.tokens) / reread,
     weighted,
-    saved: turn.tokens.cachedReadTokens * shareCompactingSaves * PRICE_RATIO.cachedRead,
+    saved: turn.tokens.cachedReadTokens * shareCompactingSaves * priceRatioOf(turn.model).cachedRead,
   };
 }
