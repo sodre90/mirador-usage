@@ -17,16 +17,19 @@ test.afterAll(async () => {
   await host?.cleanUp();
 });
 
-/** Runs the plugin's command from the composer, as the user would, and returns where its reply shows. */
-async function runAdviceCommand(page: Page) {
+/** Runs a plugin slash command from the composer, as the user would, and returns where its reply shows. */
+async function runPluginCommand(page: Page, command: string) {
   const composer = page.locator(".composer:visible textarea");
-  await composer.fill("/usage:usage_advice");
+  await composer.fill(command);
   await composer.press("Enter");
   await expect(composer, "a command without arguments runs at once").toHaveValue("");
   return page.locator(".plugin-command-reply:visible");
 }
 
-test("a conversation that re-reads a large context gets advice on its context meter, Compact now, and a report from /usage:usage_advice", async ({ page }) => {
+const canvasView = (page: Page) => page.frameLocator(".canvas-panel:visible .canvas-body > .canvas-frame.plugin iframe");
+const windowView = (page: Page) => page.frameLocator(".item-window .canvas-frame.plugin iframe");
+
+test("heavy context advice, /usage:usage_inspect drill-down, Compact now, and the Usage dashboard window", async ({ page }) => {
   await helpers().signIn(page, host);
   await helpers().addWorkspace(page, host.projectDir);
   const editor = await helpers().createProfile(page, PROFILE, "", "", "opencode");
@@ -36,22 +39,77 @@ test("a conversation that re-reads a large context gets advice on its context me
   const statusline = page.getByRole("region", { name: "Statusline" });
   const advice = "Each model request re-reads about 150K tokens of context. Compacted to about 30K, its turns would have cost about 49% less.";
 
-  await test.step("a turn of about 31 requests that each re-read 150K tokens", async () => {
+  await test.step("a turn of about 31 requests that each re-read 150K tokens triggers calibrated meter advice", async () => {
     await helpers().sendMessage(page, `WRITE ${JSON.stringify([{ usage: "150000 200000" }, { tokens: "1000 20000 4500000 150000" }])}`);
     await helpers().waitForTurnToEnd(page);
     await expect(statusline.getByRole("button", { name: "Context 75% used" })).toHaveAttribute("data-hint", new RegExp(`\\n\\n${advice.replaceAll(".", "\\.")}`));
   });
 
   await test.step("the command and the agent's tool report it, with what the plugin couldn't find", async () => {
-    const reply = await runAdviceCommand(page);
+    const reply = await runPluginCommand(page, "/usage:usage_advice");
     await expect(reply).toContainText("Worth changing:\n- Each model request re-reads about 150K tokens of context.");
     await expect(reply).toContainText("over about 31 model requests.");
     await expect(reply).toContainText("Fine as it is:\n- Cache written again after breaks (this profile, last 7 days): 0 times, under 5.");
-    await expect(reply).toContainText("Not measured:\n- Prompt cache lifetime: not compared for this profile, as Mirador reads model requests only from Claude Code's transcripts.");
+    await expect(reply).toContainText("Prompt cache lifetime (this profile, last 7 days): 1 measured turn, under 20.");
+    await expect(reply).toContainText("Not measured:\n- Plan-limit pace: not measured for this profile, as its agent reports no plan usage limits.");
     await reply.getByRole("button", { name: "Dismiss" }).click();
     expect(readFileSync(promptsFile, "utf8"), "the agent heard nothing of the command").not.toContain("usage_advice");
     const asAgent = await helpers().callCanvasTool(host, conversationId, "use_tool", { tool: "usage_advice", input: {} });
     expect(asAgent, "an on-demand tool runs through use_tool").toContain("Worth changing:\n- Each model request re-reads about 150K tokens of context.");
+  });
+
+  await test.step("/usage:usage_inspect publishes a visual per-conversation breakdown on the canvas", async () => {
+    const reply = await runPluginCommand(page, "/usage:usage_inspect");
+    await expect(reply).toContainText("Opened usage breakdown");
+    await reply.getByRole("button", { name: "Dismiss" }).click();
+
+    const view = canvasView(page);
+    await expect(view.locator("h1")).toBeVisible();
+    await expect(view.locator("body")).toContainText("Context growth across turns");
+    await expect(view.locator("body")).toContainText("150K (75%)");
+    await expect(view.locator("body")).toContainText("Heavy context (150K)");
+    await expect(view.locator("body")).toContainText("Turn-by-turn breakdown");
+    await expect(view.getByRole("button", { name: "Compact now" })).toBeVisible();
+  });
+
+  await test.step("the Usage dashboard window shows Overview, Worth a look, conversation drill-down and Insights (usage_stats)", async () => {
+    const opened = page.context().waitForEvent("page");
+    await page.getByRole("button", { name: /^Conversations and actions/ }).click();
+    const palette = page.getByLabel("Search conversations and actions");
+    await expect(palette).toBeVisible();
+    await palette.fill("Open the Usage window");
+    await palette.press("Enter");
+
+    const usageWindow = await opened;
+    await usageWindow.bringToFront();
+    const view = windowView(usageWindow);
+    await expect(view.locator("h1")).toHaveText("Usage", { timeout: 15_000 });
+    await expect(view.locator("body")).toContainText("Worth a look");
+    await expect(view.locator("body")).toContainText("Heavy context (150K)");
+    await expect(view.locator("body")).toContainText("By profile");
+    await expect(view.locator("body")).toContainText(PROFILE);
+    await expect(view.locator("body")).toContainText("Top conversations");
+
+    // Drill down from a Worth a look card, return, then drill down from the Top conversations table
+    await view.getByRole("button", { name: "Inspect →" }).click();
+    await expect(view.locator("body")).toContainText("Context growth across turns");
+    await view.getByRole("button", { name: "← Back to overview" }).click();
+    await expect(view.locator("h1")).toHaveText("Usage");
+
+    await view.locator("tbody tr.opens").first().click();
+    await expect(view.locator("body")).toContainText("Context growth across turns");
+    await view.getByRole("button", { name: "← Back to overview" }).click();
+    await expect(view.locator("h1")).toHaveText("Usage");
+
+    // Switch to Insights tab (visual usage_stats)
+    await view.getByRole("button", { name: "Insights" }).click();
+    await expect(view.locator("body")).toContainText("Turns & chats", { timeout: 15_000 });
+    await expect(view.locator("body")).toContainText("Tools health");
+    await expect(view.locator("body")).toContainText("Repeated permission prompts");
+    await view.getByLabel("Compare with previous period").check();
+    await expect(view.locator("body")).toContainText("Turns & chats", { timeout: 15_000 });
+
+    await usageWindow.close();
   });
 
   await test.step("Compact now on the meter compacts the conversation, and the advice goes", async () => {
@@ -63,7 +121,7 @@ test("a conversation that re-reads a large context gets advice on its context me
     await helpers().waitForTurnToEnd(page);
     await expect(statusline.getByLabel("Context 10% used")).not.toHaveAttribute("data-hint", /re-reads/);
     await expect(statusline.getByRole("button", { name: /^Context/ })).toHaveCount(0);
-    const reply = await runAdviceCommand(page);
+    const reply = await runPluginCommand(page, "/usage:usage_advice");
     await expect(reply).toContainText("Nothing worth changing.");
     await expect(reply).toContainText("- Heavy context (this conversation): the context is 20K tokens, under 100K.");
   });
@@ -84,7 +142,7 @@ test("a Claude Code profile's model requests, read from Claude Code's transcript
     await helpers().sendMessage(page, "hello");
     await helpers().waitForTurnToEnd(page);
 
-    const reply = await runAdviceCommand(page);
+    const reply = await runPluginCommand(page, "/usage:usage_advice");
     await expect(reply).toContainText(/- Prompt cache lifetime \(this profile, last 7 days\): \d+ model requests?, under 100\./);
     await expect(reply).not.toContainText("Prompt cache lifetime: not compared");
   } finally {

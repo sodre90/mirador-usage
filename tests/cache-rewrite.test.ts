@@ -57,9 +57,37 @@ describe("cache written again after breaks", () => {
     expect(cacheRewritesOf([busy, ...breaks(5)])).toMatchObject({ rewrites: 5, found: false });
   });
 
-  test("says what it couldn't weigh: no context size, or no cache writes", () => {
+  test("detects cold implicit-cache misses after breaks (Antigravity/Codex/DeepSeek) and distinguishes room rewrites", () => {
+    const implicitBreaks = Array.from({ length: 5 }, (_, index) => {
+      const start = index * 100 * MINUTE;
+      const before = turn({
+        conversationId: `ag-${index}`,
+        endedAt: start,
+        context: 150 * K,
+        model: "gemini-4-neon",
+        tokens: { cachedReadTokens: 1_000 * K, inputTokens: 10 * K, outputTokens: 3 * K },
+      });
+      const back = turn({
+        conversationId: `ag-${index}`,
+        startedAt: start + 10 * MINUTE,
+        endedAt: start + 11 * MINUTE,
+        context: 152 * K,
+        model: "gemini-4-neon",
+        tokens: { inputTokens: 152 * K, outputTokens: 2 * K },
+      });
+      return [before, back];
+    }).flat();
+    const implicitRule = cacheRewritesOf(implicitBreaks);
+    expect(implicitRule).toMatchObject({ missing: null, rewrites: 5, mode: "implicit", found: true });
+
+    const roomBreaks = breaks(5).map((t) => ({ ...t, conversationKind: "room" as const }));
+    expect(cacheRewritesOf(roomBreaks)).toMatchObject({ missing: null, rewrites: 5, roomRewrites: 5, found: true });
+    expect(cacheRewritesOf(roomBreaks, 0, { freeModel: true })).toMatchObject({ freeModel: true, found: false });
+  });
+
+  test("says what it couldn't weigh: no context size, or no cache activity", () => {
     expect(cacheRewritesOf([])).toEqual({ missing: "turns" });
     expect(cacheRewritesOf([turn({ endedAt: 0, tokens: { cachedWriteTokens: 5 * K } })])).toEqual({ missing: "context" });
-    expect(cacheRewritesOf([turn({ endedAt: 0, context: 150 * K, tokens: { cachedReadTokens: 150 * K } })])).toEqual({ missing: "cache-writes" });
+    expect(cacheRewritesOf([turn({ endedAt: 0, context: 150 * K, tokens: { inputTokens: 150 * K } })])).toEqual({ missing: "cache-writes" });
   });
 });

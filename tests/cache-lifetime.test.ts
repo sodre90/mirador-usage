@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { cacheLifetimeOf, KEEP_WARM_EVERY, type CacheLifetime } from "../src/cache-lifetime.ts";
-import { K, MINUTE, request } from "./samples.ts";
+import { cacheLifetimeOf, KEEP_WARM_EVERY, turnCacheLifetimeOf, type CacheLifetime } from "../src/cache-lifetime.ts";
+import { K, MINUTE, request, turn } from "./samples.ts";
 
 /** A conversation on Opus 5.5 that wrote a 100K context to the one-hour cache, then came back after `breakMinutes` to read it and write 1K more. */
 const cameBackAfter = (breakMinutes: number, conversationId = "c1") => [
@@ -65,5 +65,30 @@ describe("comparing the prompt cache's lifetimes", () => {
   test("has nothing to compare for an agent whose requests Mirador can't read, or that wrote no cache", () => {
     expect(cacheLifetimeOf([])).toEqual({ missing: "requests" });
     expect(cacheLifetimeOf([request({ startedAt: 0, inputTokens: 5 * K })])).toEqual({ missing: "cache-writes" });
+  });
+
+  test("compares five-minute vs kept-warm at turn granularity for non-Claude agents, skipping room turns", () => {
+    const turns = Array.from({ length: 12 }, (_, index) => {
+      const cid = `pi-${index}`;
+      const t0 = index * 90 * MINUTE;
+      return [
+        turn({ conversationId: cid, endedAt: t0, context: 180 * K, model: "gpt-6.1-sol", tokens: { cachedReadTokens: 180 * K, cachedWriteTokens: 5 * K, outputTokens: 1 * K } }),
+        turn({
+          conversationId: cid,
+          startedAt: t0 + 15 * MINUTE,
+          endedAt: t0 + 16 * MINUTE,
+          context: 185 * K,
+          model: "gpt-6.1-sol",
+          tokens: { cachedWriteTokens: 185 * K, outputTokens: 1 * K },
+        }),
+      ];
+    }).flat();
+    const res = turnCacheLifetimeOf(turns, { keepCacheWarm: false });
+    expect(res).toMatchObject({ missing: null, source: "turns", current: "five-minutes", cheapest: "kept-warm", found: true });
+
+    // Rooms aren't kept warm, so room breaks shouldn't recommend turning keep-warm on
+    const roomTurns = turns.map((t) => ({ ...t, conversationKind: "room" as const }));
+    const roomRes = turnCacheLifetimeOf(roomTurns, { keepCacheWarm: false });
+    expect(roomRes).toMatchObject({ missing: null, keepAlives: 0, found: false });
   });
 });

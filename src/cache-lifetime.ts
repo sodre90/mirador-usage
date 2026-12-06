@@ -1,5 +1,5 @@
-import type { ModelRequestSample } from "../mirador/api.ts";
-import { K, MINUTE, ONE_HOUR_WRITE, oneHourWriteShareOf, PRICE_RATIO, priceRatioOf, type Missing } from "./turns.ts";
+import type { ModelRequestSample, TurnSample } from "../mirador/api.ts";
+import { hasContext, isMeasured, K, MINUTE, ONE_HOUR_WRITE, oneHourWriteShareOf, PRICE_RATIO, priceRatioOf, weightedTokens, type Missing } from "./turns.ts";
 
 /** The two lifetimes Claude Code can ask of the prompt cache, and the five-minute one kept warm while the user is away. */
 export type CachePolicy = "one-hour" | "five-minutes" | "kept-warm";
@@ -9,31 +9,38 @@ const LIFETIME = { "one-hour": 60 * MINUTE, "five-minutes": 5 * MINUTE };
 const WRITE_RATIO: Record<CachePolicy, number> = { "one-hour": ONE_HOUR_WRITE, "five-minutes": PRICE_RATIO.cachedWrite, "kept-warm": PRICE_RATIO.cachedWrite };
 /** A keep-alive request goes out this long after the last request, and again as long after it, inside the five minutes. */
 export const KEEP_WARM_EVERY = 4 * MINUTE + 40_000;
+/** Mirador keeps a cache warm for an hour at most after the user's last turn. */
+export const KEEP_WARM_FOR = 60 * MINUTE;
 /** About what a keep-alive request costs beside re-reading the cache: its short message, written, and the answer; measured where Mirador sent some. */
 export const KEEP_WARM_OVERHEAD = 2 * K;
 export const REQUESTS_WORTH_COMPARING = 100;
+export const TURNS_WORTH_COMPARING = 20;
 export const SHARE_WORTH_SWITCHING = 0.05;
 
 /**
- * A profile's model requests replayed with each cache policy: what they would have cost, price-weighted, against the
- * policy it is on, and the keep-alive requests keeping the cache warm would have sent. The keep-alives Mirador sent
- * show it on the kept-warm cache; otherwise its cache writes tell.
+ * A profile's model requests (or non-Claude turns) replayed with each cache policy: what they would have cost,
+ * price-weighted, against the policy it is on, and the keep-alive requests keeping the cache warm would have sent.
  */
 export interface CacheLifetime {
   missing: null;
+  source: "requests" | "turns";
   requests: number;
   current: CachePolicy;
   costs: Record<CachePolicy, number>;
+  /** Policies actually compared (all 3 for Claude Code requests; five-minutes & kept-warm for non-Claude turns). */
+  compared: CachePolicy[];
   keepAlives: number;
   cheapest: CachePolicy;
+  freeModel: boolean;
   found: boolean;
 }
 
-export function cacheLifetimeOf(sent: ModelRequestSample[]): CacheLifetime | { missing: Missing } {
+export function cacheLifetimeOf(sent: ModelRequestSample[], options: { freeModel?: boolean } = {}): CacheLifetime | { missing: Missing } {
   const sentToKeepWarm = sent.filter(({ keptWarm }) => keptWarm);
   const requests = sent.filter(({ keptWarm }) => !keptWarm);
   if (requests.length === 0) return { missing: "requests" };
   if (!requests.some((request) => writtenOf(request) > 0)) return { missing: "cache-writes" };
+  const freeModel = options.freeModel === true;
   const overhead = sentToKeepWarm.length > 0 ? sentToKeepWarm.reduce((total, keepAlive) => total + overheadOf(keepAlive), 0) / sentToKeepWarm.length : KEEP_WARM_OVERHEAD;
   const replays = [...Map.groupBy(requests, ({ conversationId }) => conversationId).values()].map((conversation) => replayed(conversation, overhead));
   const costs = costsBy((policy) => replays.reduce((total, { costs }) => total + costs[policy], 0));
@@ -41,17 +48,115 @@ export function cacheLifetimeOf(sent: ModelRequestSample[]): CacheLifetime | { m
   const cheapest = POLICIES.reduce<CachePolicy>((best, policy) => (costs[policy] < costs[best] ? policy : best), current);
   return {
     missing: null,
+    source: "requests",
     requests: requests.length,
     current,
     costs,
+    compared: POLICIES,
     keepAlives: replays.reduce((total, { keepAlives }) => total + keepAlives, 0),
     cheapest,
-    found: requests.length >= REQUESTS_WORTH_COMPARING && costs[current] > 0 && savedBy(cheapest, { current, costs }) >= SHARE_WORTH_SWITCHING,
+    freeModel,
+    found: !freeModel && requests.length >= REQUESTS_WORTH_COMPARING && costs[current] > 0 && savedBy(cheapest, { current, costs }) >= SHARE_WORTH_SWITCHING,
+  };
+}
+
+/**
+ * Turn-level keep-warm simulation for non-Claude agents (Pi, Antigravity, opencode, Codex) where per-request transcripts
+ * aren't read. Compares five-minute cache vs Mirador's Keep the prompt cache warm across normal (non-room) turns.
+ */
+export function turnCacheLifetimeOf(
+  turns: TurnSample[],
+  options: { keepCacheWarm?: boolean; freeModel?: boolean } = {},
+): CacheLifetime | { missing: Missing } {
+  const measured = turns.filter(isMeasured);
+  if (measured.length === 0) return { missing: turns.length === 0 ? "turns" : "context" };
+  const hasExplicitWrites = measured.some(({ tokens }) => tokens.cachedWriteTokens > 0);
+  const hasAnyCache = hasExplicitWrites || measured.some(({ tokens }) => tokens.cachedReadTokens > 0);
+  if (!hasAnyCache) return { missing: "cache-writes" };
+
+  const freeModel = options.freeModel === true;
+  const current: CachePolicy = options.keepCacheWarm ? "kept-warm" : "five-minutes";
+  let fiveMinCost = 0;
+  let keptWarmCost = 0;
+  let keepAlives = 0;
+
+  for (const conversation of Map.groupBy(turns, ({ conversationId }) => conversationId).values()) {
+    for (let index = 0; index < conversation.length; index++) {
+      const turn = conversation[index]!;
+      if (!isMeasured(turn)) continue;
+      const base = weightedTokens(turn.tokens, turn.model, 0);
+      const before = index > 0 ? conversation[index - 1] : undefined;
+      // Only normal chats are eligible for keep-cache-warm (Mirador skips rooms, delegated chats, side chats)
+      const eligibleForWarm = (turn.conversationKind ?? "normal") === "normal";
+
+      if (!before || !hasContext(before) || turn.startedAt === null) {
+        fiveMinCost += base;
+        keptWarmCost += base;
+        continue;
+      }
+      const gap = turn.startedAt - before.endedAt;
+      const ctx = before.context.used;
+      const ratio = priceRatioOf(turn.model);
+      const writeRatio = hasExplicitWrites ? PRICE_RATIO.cachedWrite : PRICE_RATIO.input;
+
+      if (gap <= LIFETIME["five-minutes"] || ctx < 20 * K || turn.context.used < ctx / 2) {
+        fiveMinCost += base;
+        keptWarmCost += base;
+        continue;
+      }
+
+      // Cold break (>5m): estimate rewrite surcharge avoided if kept warm, minus keep-alive pings
+      const rewriteSurcharge = ctx * (writeRatio - ratio.cachedRead);
+      const alreadyWarmInSample = current === "kept-warm" && eligibleForWarm;
+      const turnColdCost = alreadyWarmInSample ? base + rewriteSurcharge : base;
+      const turnWarmSavedCost = alreadyWarmInSample ? base : Math.max(0, base - rewriteSurcharge);
+
+      fiveMinCost += turnColdCost;
+      if (!eligibleForWarm) {
+        keptWarmCost += turnColdCost;
+        continue;
+      }
+
+      const pingCost = ctx * ratio.cachedRead + KEEP_WARM_OVERHEAD;
+      const maxByCost = Math.max(0, Math.floor(rewriteSurcharge / pingCost));
+      const maxByTime = Math.floor(KEEP_WARM_FOR / KEEP_WARM_EVERY);
+      const most = Math.min(maxByCost, maxByTime);
+      const needed = Math.floor(gap / KEEP_WARM_EVERY);
+      const sent = Math.min(needed, most);
+      keepAlives += sent;
+      if (needed <= most && gap <= KEEP_WARM_FOR) {
+        keptWarmCost += turnWarmSavedCost + sent * pingCost;
+      } else {
+        // Keep-warm gave up before the user came back, so it paid pings AND still rewrote
+        keptWarmCost += turnColdCost + sent * pingCost;
+      }
+    }
+  }
+
+  const compared: CachePolicy[] = ["five-minutes", "kept-warm"];
+  const costs: Record<CachePolicy, number> = {
+    "five-minutes": fiveMinCost,
+    "kept-warm": keptWarmCost,
+    "one-hour": fiveMinCost,
+  };
+  const cheapest: CachePolicy = keptWarmCost < fiveMinCost ? "kept-warm" : "five-minutes";
+  return {
+    missing: null,
+    source: "turns",
+    requests: measured.length,
+    current,
+    costs,
+    compared,
+    keepAlives,
+    cheapest,
+    freeModel,
+    found: !freeModel && measured.length >= TURNS_WORTH_COMPARING && costs[current] > 0 && savedBy(cheapest, { current, costs }) >= SHARE_WORTH_SWITCHING,
   };
 }
 
 /** What switching to a policy would have saved, as a share of what the current one cost; below zero where it costs more. */
-export const savedBy = (policy: CachePolicy, { current, costs }: Pick<CacheLifetime, "current" | "costs">) => (costs[current] - costs[policy]) / costs[current];
+export const savedBy = (policy: CachePolicy, { current, costs }: Pick<CacheLifetime, "current" | "costs">) =>
+  costs[current] > 0 ? (costs[current] - costs[policy]) / costs[current] : 0;
 
 const costsBy = (costOf: (policy: CachePolicy) => number) => Object.fromEntries(POLICIES.map((policy) => [policy, costOf(policy)])) as Record<CachePolicy, number>;
 

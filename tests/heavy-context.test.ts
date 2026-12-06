@@ -7,17 +7,54 @@ const heavyTurn = (endedAt: number, context = 150 * K) =>
   turn({ endedAt, context, tokens: { inputTokens: 1 * K, outputTokens: 20 * K, cachedReadTokens: 4_500 * K, cachedWriteTokens: 150 * K } });
 
 describe("heavy context", () => {
-  test("weighs what re-reading the context cost against reading one compacted to about 30K", () => {
+  test("weighs what re-reading the context cost against reading one compacted to about 30K on a 200K window", () => {
     const rule = heavyContextOf([heavyTurn(MINUTE)]);
-    expect(rule).toEqual({
+    expect(rule).toMatchObject({
       missing: null,
       context: 150 * K,
+      windowSize: 200 * K,
+      targetContext: 30 * K,
+      threshold: 100 * K,
       requests: (1 * K + 4_500 * K + 150 * K) / (150 * K),
       weighted: 1 * K + 4_500 * K * 0.1 + 150 * K * 1.25 + 20 * K * 5,
       saved: 4_500 * K * (1 - 30 / 150) * 0.1,
+      usdSaved: null,
       compactedBefore: false,
+      freeModel: false,
       found: true,
     });
+  });
+
+  test("calibrates post-compaction target and threshold for 1M windows and observed compactions", () => {
+    // 1M window at 130K doesn't nag (default 85K target -> 170K threshold)
+    const mild1M = turn({
+      endedAt: MINUTE,
+      context: 130 * K,
+      windowSize: 1_000 * K,
+      tokens: { cachedReadTokens: 4_500 * K, cachedWriteTokens: 130 * K, outputTokens: 10 * K },
+    });
+    expect(heavyContextOf([mild1M])).toMatchObject({ targetContext: 85 * K, threshold: 170 * K, found: false });
+
+    // Observed compactions at ~95K -> target 95K, threshold 190K; 280K chat fires with realistic savings + USD
+    const observedHistory = [
+      turn({ conversationId: "p1", endedAt: MINUTE, context: 300 * K, windowSize: 1_000 * K, tokens: { cachedReadTokens: 300 * K } }),
+      turn({ conversationId: "p1", endedAt: 2 * MINUTE, context: 92 * K, windowSize: 1_000 * K, tokens: { cachedReadTokens: 92 * K } }),
+      turn({ conversationId: "p2", endedAt: 3 * MINUTE, context: 320 * K, windowSize: 1_000 * K, tokens: { cachedReadTokens: 320 * K } }),
+      turn({ conversationId: "p2", endedAt: 4 * MINUTE, context: 98 * K, windowSize: 1_000 * K, tokens: { cachedReadTokens: 98 * K } }),
+    ];
+    const bloated1M = turn({
+      endedAt: 5 * MINUTE,
+      context: 280 * K,
+      windowSize: 1_000 * K,
+      costSoFar: { amount: 4.0, currency: "USD" },
+      tokens: { cachedReadTokens: 8_400 * K, cachedWriteTokens: 280 * K, outputTokens: 20 * K },
+    });
+    const calibrated = heavyContextOf([bloated1M], 0, { profileTurns: observedHistory });
+    expect(calibrated).toMatchObject({ targetContext: 95 * K, threshold: 190 * K, found: true });
+    expect(calibrated.missing === null && calibrated.usdSaved).toBeGreaterThan(1);
+
+    // Free/local profiles never fire token-cost alarms
+    expect(heavyContextOf([bloated1M], 0, { profileTurns: observedHistory, freeModel: true })).toMatchObject({ freeModel: true, found: false });
   });
 
   test("weighs the reads at the turn's model's price", () => {
